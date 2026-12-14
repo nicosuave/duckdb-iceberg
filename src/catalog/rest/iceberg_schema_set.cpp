@@ -14,6 +14,24 @@ namespace duckdb {
 IcebergSchemaSet::IcebergSchemaSet(Catalog &catalog) : catalog(catalog) {
 }
 
+// DuckDB resolves unqualified names through '<default catalog>.main' as well, even when the catalog's
+// default namespace is another one. Lake Formation answers requests under a namespace that does not exist
+// with 403, so assuming 'main' exists turns every such probe into a fatal error. Only a namespace listing
+// that names other namespaces but not 'main' establishes that it is missing; a refused listing yields no
+// namespaces and keeps the assumption.
+static bool ImplicitDefaultSchemaMissing(ClientContext &context, IcebergCatalog &catalog) {
+	auto namespaces = IRCAPI::GetSchemas(context, catalog, {});
+	if (namespaces.empty()) {
+		return false;
+	}
+	for (auto &schema : namespaces) {
+		if (schema.items.size() == 1 && schema.items[0] == DEFAULT_SCHEMA) {
+			return false;
+		}
+	}
+	return true;
+}
+
 optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, const string &name,
                                                       OnEntryNotFound if_not_found) {
 	annotated_lock_guard<annotated_mutex> l(entry_lock);
@@ -81,6 +99,11 @@ optional_ptr<CatalogEntry> IcebergSchemaSet::GetEntry(ClientContext &context, co
 				}
 				throw CatalogException("Iceberg namespace by the name of '%s' does not exist", name);
 			}
+		} else if (name == DEFAULT_SCHEMA && ImplicitDefaultSchemaMissing(context, ic_catalog)) {
+			if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+				return nullptr;
+			}
+			throw CatalogException("Iceberg namespace by the name of '%s' does not exist", name);
 		}
 		info.SetQualifiedName(
 		    QualifiedName(info.GetQualifiedName().Catalog(), Identifier(name), info.GetQualifiedName().Name()));

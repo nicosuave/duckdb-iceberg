@@ -126,8 +126,37 @@ SELECT * FROM deny_request('GET', '/v1/namespaces/default/tables/duckdb_tables')
 ----
 204
 
+# DuckDB also probes '<default catalog>.main', which Lake Formation denies when it does not exist.
+query I
+SELECT * FROM deny_request('GET', '/v1/namespaces/main');
+----
+204
+
+query I
+SELECT * FROM deny_request('GET', '/v1/namespaces/main/tables');
+----
+204
+
+query I
+SELECT * FROM deny_request('GET', '/v1/namespaces/main/tables/duckdb_columns');
+----
+204
+
+query I
+SELECT * FROM deny_request('GET', '/v1/namespaces/main/tables/duckdb_tables');
+----
+204
+
+query I
+SELECT * FROM deny_request('GET', '/v1/namespaces/main/tables/no_such_table');
+----
+204
+
 statement ok
 USE my_datalake.default;
+
+statement ok
+CALL truncate_duckdb_logs();
 
 query I
 SELECT count(*) > 0 FROM duckdb_columns WHERE database_name = 'my_datalake';
@@ -143,6 +172,28 @@ statement error
 FROM no_such_table;
 ----
 <REGEX>:Catalog Error: Table with name no_such_table does not exist.*
+
+# A namespace listing that omits 'main' rules it out without requests under it.
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/namespaces/main%';
+----
+0
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/v1/namespaces';
+----
+true
+
+# A refused namespace listing is not evidence that 'main' is missing, so its denied lookup surfaces.
+query I
+SELECT * FROM memory.deny_request('GET', '/v1/namespaces');
+----
+204
+
+statement error
+FROM no_such_table;
+----
+Insufficient Lake Formation permission(s): Required Describe
 
 query I
 SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
