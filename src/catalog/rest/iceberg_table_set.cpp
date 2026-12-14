@@ -45,6 +45,38 @@ bool IcebergTableSet::FillEntry(ClientContext &context, IcebergTable &table) {
 	return ApplyLoadResult(context, table, IRCAPI::GetTable(context, ic_catalog, schema, table.name), *publication);
 }
 
+static bool ForbiddenEntryMissingFromListing(const IcebergListTablesResult &listing, const string &name) {
+	// A refused listing is not evidence that an entry is absent: surface the denied load.
+	if (!listing) {
+		return false;
+	}
+	// Case-insensitive, so a case-insensitive catalog (such as Glue) never hides a listed table's permission error.
+	for (auto &entry : *listing) {
+		if (StringUtil::CIEquals(entry.name, name)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool IcebergTableSet::FillEntryForLookup(ClientContext &context, IcebergTable &table) {
+	if (TryFillEntryFromCache(context, table)) {
+		return true;
+	}
+	auto &ic_catalog = catalog.Cast<IcebergCatalog>();
+	auto publication = ic_catalog.table_request_cache.BeginLoad(table.GetTableKey());
+	auto get_table_result = IRCAPI::GetTable(context, ic_catalog, schema, table.name);
+	// Lake Formation answers LoadTable with 403 rather than 404 for names that do not exist, which would turn
+	// every unqualified system view or replacement-scan probe into a fatal error. Only on that 403, consult
+	// the namespace listing: a name it omits is missing, so the binder can fall back. A listed name, or a
+	// refused listing, keeps the permission error.
+	if (get_table_result.error_ && get_table_result.status_ == HTTPStatusCode::Forbidden_403 &&
+	    ForbiddenEntryMissingFromListing(IRCAPI::GetTables(context, ic_catalog, schema), table.name)) {
+		return false;
+	}
+	return ApplyLoadResult(context, table, std::move(get_table_result), *publication);
+}
+
 bool IcebergTableSet::TryFillEntryFromCache(ClientContext &context, IcebergTable &table) {
 	// If the table is already loaded, no need to fill again
 	if (!table.schema_versions.empty()) {
@@ -509,7 +541,7 @@ optional_ptr<CatalogEntry> IcebergTableSet::GetEntry(ClientContext &context, con
 	}
 	auto new_version = IcebergTable::CreatePlaceholder(ic_catalog, schema, table_name);
 	auto &table_info = *new_version;
-	if (!FillEntry(context, table_info)) {
+	if (!FillEntryForLookup(context, table_info)) {
 		//! The table doesn't exist in the catalog
 		iceberg_transaction.SetLatestTableState(table_key, IcebergTableStatus::MISSING);
 		return nullptr;

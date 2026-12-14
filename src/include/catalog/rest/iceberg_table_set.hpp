@@ -33,6 +33,8 @@ public:
 
 private:
 	bool TryFillEntryFromCache(ClientContext &context, IcebergTable &table);
+	//! FillEntry for a direct name lookup, which may resolve a denied load of an unlisted name as missing.
+	bool FillEntryForLookup(ClientContext &context, IcebergTable &table);
 	void ScanEagerEntries(ClientContext &context, const std::function<void(CatalogEntry &)> &callback)
 	    DUCKDB_REQUIRES(entry_lock);
 	bool ApplyLoadResult(ClientContext &context, IcebergTable &table, IcebergLoadTableResult result,
